@@ -8,8 +8,17 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check project files are at repo root
+        run: |
+          ls -la
+          test -f buildozer.spec || { echo "ERROR: buildozer.spec not at repo root"; exit 1; }
+          test -f main.py || { echo "ERROR: main.py not at repo root"; exit 1; }
 
       - uses: actions/setup-python@v5
         with:
@@ -33,15 +42,26 @@ jobs:
 
       - name: Build APK
         run: |
+          set -o pipefail
           yes | buildozer -v android debug 2>&1 | tee build.log
+          ls -la bin
 
       - name: Show errors
         if: failure()
         run: |
-          grep -n -i -E "error|failed|exception" build.log | tail -n 60
+          tail -n 80 build.log || true
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: guardx-apk
           path: bin/*.apk
+          if-no-files-found: error
