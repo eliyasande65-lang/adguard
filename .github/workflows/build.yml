@@ -43,7 +43,7 @@ jobs:
       - name: Build APK
         run: |
           set -o pipefail
-          yes | buildozer -v android debug 2>&1 | tee build.log
+          buildozer -v android debug 2>&1 | tee build.log
           ls -la bin
 
       - name: Show errors
