@@ -20,8 +20,7 @@ from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.utils import get_color_from_hex as hx, platform
 
-BG, CARD, GREEN, TEAL, RED = "#f4f7f6", "#ffffff", "#1faa59", "#12a4a0", "#d64545"
-INK, NAVY = "#111111", "#1a1535"
+BG = "#000000"
 Window.clearcolor = hx(BG)
 
 # byte signatures of ad SDKs inside classes*.dex
@@ -151,67 +150,189 @@ def _open(action, pkg=None):
     Act.startActivity(i)
 
 
-class Btn(Button):
-    def __init__(self, text, color, cb, **kw):
-        super().__init__(text=text, size_hint_y=None, height=dp(40), bold=True,
-                         background_normal="", background_color=hx(color),
-                         color=(1, 1, 1, 1), **kw)
+
+# ======================= UI =======================
+from kivy.animation import Animation
+from kivy.core.clipboard import Clipboard
+from kivy.graphics import Color, Line, RoundedRectangle
+from kivy.uix.behaviors import ButtonBehavior
+from kivy.uix.popup import Popup
+from kivy.utils import escape_markup
+
+DNS_HOST = "dns.adguard-dns.com"
+PAL = {  # (face, base/shadow)
+    "green": ((0.10, 0.72, 0.36, 1), (0.03, 0.34, 0.15, 1)),
+    "red": ((0.90, 0.20, 0.20, 1), (0.45, 0.05, 0.05, 1)),
+}
+CARD_BG = (0.102, 0.082, 0.208, 1)  # #1a1535
+
+
+class WL(Label):
+    """Wrapping label: never overflows, grows in height to fit its text."""
+    def __init__(self, **kw):
+        kw.setdefault("halign", "center")
+        kw.setdefault("valign", "top")
+        kw.setdefault("markup", True)
+        super().__init__(size_hint_y=None, **kw)
+        self.bind(width=lambda *_: setattr(self, "text_size", (self.width, None)))
+        self.bind(texture_size=lambda *_: setattr(self, "height", self.texture_size[1] + dp(4)))
+
+
+class Btn3D(ButtonBehavior, Label):
+    def __init__(self, text, kind, cb, h=50, fs="14sp", **kw):
+        super().__init__(text=text, bold=True, font_size=fs, size_hint_y=None,
+                         height=dp(h), color=(1, 1, 1, 1), halign="center",
+                         valign="middle", shorten=True, **kw)
+        face, base = PAL[kind]
+        with self.canvas.before:
+            Color(*base)
+            self._base = RoundedRectangle(radius=[dp(14)])
+            Color(*face)
+            self._face = RoundedRectangle(radius=[dp(14)])
+            Color(1, 1, 1, 0.20)
+            self._gloss = RoundedRectangle(radius=[dp(10)])
+        self.bind(pos=self._draw, size=self._draw, state=self._draw)
+        self.bind(width=lambda *_: setattr(self, "text_size", (self.width - dp(12), None)))
         self.bind(on_release=lambda *_: cb())
+
+    def _draw(self, *_):
+        d = dp(6)
+        off = dp(2) if self.state == "down" else d  # pressed = sinks into its base
+        x, y = self.pos
+        w, h = self.size
+        self._base.pos, self._base.size = (x, y), (w, h - dp(2))
+        self._face.pos, self._face.size = (x, y + off), (w, h - d)
+        self._gloss.pos = (x + dp(4), y + off + (h - d) * 0.52)
+        self._gloss.size = (w - dp(8), (h - d) * 0.42)
+        self.padding = [dp(6), 0, dp(6), off]
 
 
 class Card(BoxLayout):
     def __init__(self, d, **kw):
-        super().__init__(orientation="vertical", size_hint_y=None, padding=dp(10),
-                         spacing=dp(6), **kw)
-        sev = "HIGH" if d["score"] >= 8 else "MEDIUM"
-        col = RED if sev == "HIGH" else "#e0a100"
-        t = Label(text=f"[b]{d['label']}[/b]   [color={col}]{sev} ({d['score']})[/color]\n"
-                       f"[size=12sp]{d['pkg']}[/size]", markup=True, color=hx(INK),
-                  size_hint_y=None, height=dp(42), halign="left")
-        t.bind(size=lambda w, s: setattr(w, "text_size", (s[0], None)))
-        r = Label(text="\n".join("• " + w for w in d["why"]), color=hx("#333333"),
-                  size_hint_y=None, height=dp(18 * len(d["why"]) + 6), halign="left",
-                  font_size="13sp")
-        r.bind(size=lambda w, s: setattr(w, "text_size", (s[0], None)))
-        row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
+        super().__init__(orientation="vertical", size_hint_y=None, padding=dp(12),
+                         spacing=dp(8), opacity=0, **kw)
+        self.bind(minimum_height=self.setter("height"))
+        high = d["score"] >= 8
+        edge = (0.90, 0.20, 0.20, 1) if high else (1, 0.69, 0.12, 1)
+        tag = "ff4d4d" if high else "ffb020"
+        with self.canvas.before:
+            Color(*CARD_BG)
+            self._bg = RoundedRectangle(radius=[dp(14)])
+            Color(*edge)
+            self._ln = Line(width=dp(1.4))
+        self.bind(pos=self._upd, size=self._upd)
+
         p = d["pkg"]
-        row.add_widget(Btn("Uninstall", RED, lambda: _open("android.intent.action.DELETE", p)))
-        row.add_widget(Btn("Overlay off", TEAL,
-                           lambda: _open("android.settings.MANAGE_OVERLAY_PERMISSION", p)))
-        row.add_widget(Btn("App info", NAVY,
-                           lambda: _open("android.settings.APPLICATION_DETAILS_SETTINGS", p)))
-        for w in (t, r, row):
-            self.add_widget(w)
-        self.height = dp(20 + 42 + 18 * len(d["why"]) + 6 + 40 + 18)
+        self.add_widget(WL(
+            text=f"[b]{escape_markup(d['label'])}[/b]   [color={tag}]"
+                 f"{'HIGH' if high else 'MEDIUM'} ({d['score']})[/color]\n"
+                 f"[size=12sp][color=9a9ab0]{escape_markup(p)}[/color][/size]",
+            halign="left", color=(1, 1, 1, 1), font_size="16sp"))
+        self.add_widget(WL(text="\n".join("- " + escape_markup(w) for w in d["why"]),
+                           halign="left", color=(0.82, 0.84, 0.88, 1), font_size="13sp"))
+        row = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(8))
+        row.add_widget(Btn3D("Uninstall", "red",
+                             lambda: _open("android.intent.action.DELETE", p), h=50, fs="12sp"))
+        row.add_widget(Btn3D("Overlay off", "green",
+                             lambda: _open("android.settings.MANAGE_OVERLAY_PERMISSION", p),
+                             h=50, fs="12sp"))
+        row.add_widget(Btn3D("App info", "green",
+                             lambda: _open("android.settings.APPLICATION_DETAILS_SETTINGS", p),
+                             h=50, fs="12sp"))
+        self.add_widget(row)
+        Animation(opacity=1, d=0.35).start(self)
+
+    def _upd(self, *_):
+        self._bg.pos, self._bg.size = self.pos, self.size
+        self._ln.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(14))
 
 
 class GuardX(App):
     def build(self):
         self.title = "GuardX"
-        root = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
-        root.add_widget(Label(text="[b]GuardX[/b]  adware hunter", markup=True,
-                              font_size="22sp", color=hx(NAVY), size_hint_y=None,
-                              height=dp(44)))
-        self.status = Label(text="Tap scan. Checks code + permissions of every app.",
-                            color=hx("#444444"), size_hint_y=None, height=dp(36))
+        root = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(10))
+        root.add_widget(WL(text="[b][color=2bd46b]Guard[/color]X[/b]", font_size="34sp",
+                           color=(1, 1, 1, 1)))
+        root.add_widget(WL(text="adware hunter", font_size="14sp", color=(0.6, 0.62, 0.7, 1)))
+        self.status = WL(text="Tap scan to check the code and permissions of every app.",
+                         font_size="14sp", color=(0.82, 0.84, 0.88, 1))
         root.add_widget(self.status)
-        self.scanbtn = Btn("SCAN WHOLE PHONE", GREEN, self.start)
+        self.scanbtn = Btn3D("SCAN WHOLE PHONE", "green", self.start, h=58, fs="17sp")
         root.add_widget(self.scanbtn)
-        root.add_widget(Btn("Block ads network-wide (Private DNS)", TEAL, self.dns))
-        self.list = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(10))
+        root.add_widget(Btn3D("BLOCK ADS NETWORK-WIDE", "green", self.dns, h=54, fs="15sp"))
+        self.list = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12),
+                              padding=[0, dp(4), 0, dp(8)])
         self.list.bind(minimum_height=self.list.setter("height"))
-        sv = ScrollView()
+        sv = ScrollView(do_scroll_x=False, bar_width=dp(3), bar_color=(0.10, 0.72, 0.36, 1))
         sv.add_widget(self.list)
         root.add_widget(sv)
-        root.add_widget(Label(text="[b]GuardX - Stay clean[/b]", markup=True,
-                              color=hx(NAVY), size_hint_y=None, height=dp(28)))
+        root.add_widget(WL(text="[b]GuardX - Stay clean[/b]", font_size="13sp",
+                           color=(0.10, 0.72, 0.36, 1)))
         return root
 
+    # ---- Private DNS: shown until the user closes it, settings open only on tap ----
     def dns(self):
-        if platform != "android":
-            return
-        self.status.text = "Open Private DNS, choose 'hostname', enter: dns.adguard-dns.com"
-        _open("android.settings.WIRELESS_SETTINGS")
+        sv = ScrollView(do_scroll_x=False)
+        inner = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12),
+                          padding=[dp(4), dp(4)])
+        inner.bind(minimum_height=inner.setter("height"))
+        inner.add_widget(WL(
+            text="Your private DNS hostname:", font_size="15sp", color=(1, 1, 1, 1)))
+        hostbox = BoxLayout(size_hint_y=None, height=dp(70), padding=dp(8))
+        with hostbox.canvas.before:
+            Color(0, 0, 0, 1)
+            bg = RoundedRectangle(radius=[dp(12)])
+            Color(0.10, 0.72, 0.36, 1)
+            ln = Line(width=dp(1.6))
+
+        def upd(*_):
+            bg.pos, bg.size = hostbox.pos, hostbox.size
+            ln.rounded_rectangle = (hostbox.x, hostbox.y, hostbox.width, hostbox.height, dp(12))
+        hostbox.bind(pos=upd, size=upd)
+        hl = Label(text=DNS_HOST, bold=True, font_size="19sp", color=(0.17, 0.83, 0.42, 1),
+                   halign="center", valign="middle")
+        hl.bind(size=lambda w, s: setattr(w, "text_size", (s[0], s[1])))
+        hostbox.add_widget(hl)
+        inner.add_widget(hostbox)
+        inner.add_widget(WL(
+            text="[b]How to set it:[/b]\n"
+                 "1. Tap [b]Copy hostname[/b]\n"
+                 "2. Tap [b]Open network settings[/b]\n"
+                 "3. Find [b]Private DNS[/b] (often under Network & internet, or "
+                 "Connections > More connection settings; you can also search "
+                 "'Private DNS' in Settings)\n"
+                 "4. Pick [b]Private DNS provider hostname[/b], paste the hostname, Save\n\n"
+                 "This blocks ad domains on Wi-Fi and mobile data for every app. "
+                 "Needs Android 9 or newer.",
+            halign="left", font_size="14sp", color=(0.82, 0.84, 0.88, 1)))
+        sv.add_widget(inner)
+
+        content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(10))
+        content.add_widget(sv)
+        copy = Btn3D("Copy hostname", "green", lambda: do_copy(), h=50)
+
+        def do_copy():
+            try:
+                Clipboard.copy(DNS_HOST)
+                copy.text = "Copied!"
+            except Exception:
+                copy.text = "Copy failed - type it in"
+        content.add_widget(copy)
+        content.add_widget(Btn3D("Open network settings", "green",
+                                 lambda: self._net(), h=50))
+        pop = Popup(title="Private DNS", title_color=(0.17, 0.83, 0.42, 1),
+                    content=content, size_hint=(0.94, 0.9), auto_dismiss=False,
+                    background="", background_color=(0.03, 0.03, 0.06, 1),
+                    separator_color=(0.10, 0.72, 0.36, 1))
+        content.add_widget(Btn3D("Close", "red", pop.dismiss, h=46))
+        pop.open()
+
+    def _net(self):
+        if platform == "android":
+            try:
+                _open("android.settings.WIRELESS_SETTINGS")
+            except Exception:
+                pass
 
     def start(self):
         if platform != "android":
@@ -223,23 +344,23 @@ class GuardX(App):
 
     def work(self):
         def prog(i, n, p):
-            Clock.schedule_once(lambda dt: setattr(self.status, "text", f"{i}/{n}  {p}"))
+            Clock.schedule_once(lambda dt: setattr(
+                self.status, "text", f"Scanning {i}/{n}\n[size=12sp]{escape_markup(p)}[/size]"))
         try:
             res = scan(prog)
         except Exception as e:
-            res, err = [], str(e)
-            Clock.schedule_once(lambda dt: setattr(self.status, "text", "Error: " + err))
+            msg = escape_markup(str(e))
+            Clock.schedule_once(lambda dt: setattr(self.status, "text", "Error: " + msg))
             Clock.schedule_once(lambda dt: setattr(self.scanbtn, "disabled", False))
             return
         Clock.schedule_once(lambda dt: self.show(res))
 
     def show(self, res):
         self.scanbtn.disabled = False
-        self.status.text = (f"{len(res)} suspicious app(s) found" if res
+        self.status.text = (f"[b]{len(res)}[/b] suspicious app(s) found" if res
                             else "Clean: nothing suspicious found.")
         for d in res:
-            c = Card(d)
-            self.list.add_widget(c)
+            self.list.add_widget(Card(d))
 
 
 if __name__ == "__main__":
